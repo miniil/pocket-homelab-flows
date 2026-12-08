@@ -33,6 +33,12 @@ func (s *Server) doStep(ctx context.Context, r *store.Run, f *store.Flow, step s
 	case "ai":
 		return s.stepAI(ctx, r.UserID, cfg, st)
 	case "javascript":
+		if u == nil || u.Role != "admin" {
+			return nil, "", permanent(
+				"JavaScript execution is restricted to administrators",
+			)
+		}
+
 		var out map[string]any
 		var msg string
 
@@ -174,6 +180,22 @@ func (s *Server) stepHTTP(ctx context.Context, cfg map[string]string, step store
 
 	neverError := cfg["never_error"] == "true"
 
+	maxResponseKiB := 256
+
+	if raw := strings.TrimSpace(cfg["max_response_kib"]); raw != "" {
+		n, err := strconv.Atoi(raw)
+
+		if err != nil || n < 1 || n > 1024 {
+			return nil, "", permanent(
+				"maximum response size must be between 1 and 1024 KiB",
+			)
+		}
+
+		maxResponseKiB = n
+	}
+
+	maxResponseBytes := int64(maxResponseKiB) * 1024
+
 	req, err := http.NewRequestWithContext(requestCtx, method, pu.String(), body)
 	if err != nil {
 		return nil, "", permanent("%v", err)
@@ -213,13 +235,53 @@ func (s *Server) stepHTTP(ctx context.Context, cfg map[string]string, step store
 		}
 	}
 	defer res.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	out := map[string]any{"status": res.StatusCode}
-	text := string(data)
-	if len(text) > 64<<10 {
-		text = text[:64<<10]
+	data, readErr := io.ReadAll(
+		io.LimitReader(res.Body, maxResponseBytes+1),
+	)
+
+	out := map[string]any{
+		"status":    res.StatusCode,
+		"truncated": false,
 	}
+
+	if ctx.Err() != nil {
+		return nil, "", ctx.Err()
+	}
+
+	if readErr != nil {
+		msg := fmt.Sprintf("cannot read HTTP response: %v", readErr)
+
+		if neverError {
+			out["body"] = ""
+			out["error"] = msg
+			return out, "HTTP response reading failed (continued)", nil
+		}
+
+		return nil, "", &stepErr{
+			msg:   msg,
+			retry: true,
+		}
+	}
+
+	if int64(len(data)) > maxResponseBytes {
+		msg := fmt.Sprintf(
+			"HTTP response exceeds %d KiB",
+			maxResponseKiB,
+		)
+
+		if neverError {
+			out["body"] = ""
+			out["error"] = msg
+			out["truncated"] = true
+			return out, "HTTP response too large (continued)", nil
+		}
+
+		return nil, "", permanent("%s", msg)
+	}
+
+	text := string(data)
 	out["body"] = text
+
 	var parsed any
 	if json.Unmarshal(data, &parsed) == nil {
 		out["json"] = parsed

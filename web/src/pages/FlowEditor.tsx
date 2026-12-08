@@ -1,3 +1,4 @@
+import '../styles/loops.css'
 // The flow editor: "When" (what starts it) and "Then" (the steps, in order), with placeholders,
 // conditions, a test run and the flow's own run history.
 import React, { useEffect, useMemo, useRef, useState } from 'react'
@@ -18,7 +19,46 @@ const blank: Draft = { name: '', description: '', enabled: true, trigger_kind: '
 const DAYS: [string, string][] = [['1', 'Mon'], ['2', 'Tue'], ['3', 'Wed'], ['4', 'Thu'], ['5', 'Fri'], ['6', 'Sat'], ['7', 'Sun']]
 
 /** Fields placeholders can name, for the picker. */
-interface Fields { trigger: string[]; always: string[]; steps: { id: string; name: string; out: string[] }[] }
+interface Fields { trigger: string[]; always: string[]; loop?: string[]; steps: { id: string; name: string; out: string[] }[] }
+
+const LOOP_FIELDS = [
+  'loop.item',
+  'loop.index',
+  'loop.total',
+  'loop.first',
+  'loop.last',
+]
+
+function isInsideLoop(steps: Step[], index: number): boolean {
+  let inside = false
+
+  for (let i = 0; i < index; i++) {
+    if (steps[i].kind === 'foreach') inside = true
+    if (steps[i].kind === 'endloop') inside = false
+  }
+
+  return inside &&
+    steps[index]?.kind !== 'endloop' &&
+    steps[index]?.kind !== 'foreach'
+}
+
+function loopStructureError(steps: Step[]): string {
+  let inside = false
+
+  for (const step of steps) {
+    if (step.kind === 'foreach') {
+      if (inside) return 'Nested loops are not supported.'
+      inside = true
+    }
+
+    if (step.kind === 'endloop') {
+      if (!inside) return 'End Loop without For Each.'
+      inside = false
+    }
+  }
+
+  return inside ? 'For Each requires an End Loop.' : ''
+}
 
 export default function FlowEditor() {
   const { id } = useParams()
@@ -156,13 +196,32 @@ export default function FlowEditor() {
         </div>
       </section>
 
+      {loopStructureError(d.steps) && (
+        <div className="callout warn">
+          <Icon name="alert" size={15} />
+          <div>{loopStructureError(d.steps)}</div>
+        </div>
+      )}
+
       {d.steps.map((s, i) => (
-        <React.Fragment key={s.id}>
+        <div
+          key={s.id}
+          className={[
+            'ed-step-wrapper',
+            isInsideLoop(d.steps, i) ? 'ed-loop-inside' : '',
+            s.kind === 'foreach' ? 'ed-loop-start' : '',
+            s.kind === 'endloop' ? 'ed-loop-end' : '',
+          ].filter(Boolean).join(' ')}
+        >
           <div className="ed-connector" />
-          <StepCard step={s} index={i} count={d.steps.length} catalog={catalog} fields={{ ...fields, steps: fields.steps.slice(0, i) }} coreOn={coreOn}
+          <StepCard step={s} index={i} count={d.steps.length} catalog={catalog} fields={{
+              ...fields,
+              steps: fields.steps.slice(0, i),
+              loop: isInsideLoop(d.steps, i) ? LOOP_FIELDS : [],
+            }} coreOn={coreOn}
             open={!!open[s.id]} onToggle={() => setOpen(o => ({ ...o, [s.id]: !o[s.id] }))}
             onChange={x => setStep(i, x)} onMove={by => move(i, by)} onRemove={() => set({ steps: d.steps.filter((_, j) => j !== i) })} />
-        </React.Fragment>
+        </div>
       ))}
       <div className="ed-connector" />
       <div className="ed-add"><AddStep catalog={catalog} coreOn={coreOn} onAdd={k => addStep(k)} first={d.steps.length === 0} /></div>
@@ -342,9 +401,9 @@ function StepCard({ step, index, count, catalog, fields, coreOn, open, onToggle,
           <span>{step.off ? 'Switched off: runs pass over this step · ' : ''}{k?.app ? `${app?.name || k.app} · ` : ''}{stepSummary(catalog, step)}</span>
         </button>
         <div className="ed-tools">
-          <span className="ed-onoff" title={step.off ? 'Off: runs pass over this step. Switch on to use it again' : 'On: switch off to skip this step without deleting it'}>
+          {step.kind !== 'endloop' && <span className="ed-onoff" title={step.off ? 'Off: runs pass over this step. Switch on to use it again' : 'On: switch off to skip this step without deleting it'}>
             <Switch size="sm" checked={!step.off} onChange={v => onChange({ ...step, off: !v })} label={step.off ? 'Switch the step on' : 'Switch the step off'} />
-          </span>
+          </span>}
           <button type="button" className="btn ghost icon-only sm" aria-label="Move up" disabled={index === 0} onClick={() => onMove(-1)}><Icon name="chevron-up" size={15} /></button>
           <button type="button" className="btn ghost icon-only sm" aria-label="Move down" disabled={index === count - 1} onClick={() => onMove(1)}><Icon name="chevron-down" size={15} /></button>
           <button type="button" className="btn ghost icon-only sm" aria-label="Remove the step" onClick={onRemove}><Icon name="trash" size={15} /></button>
@@ -357,7 +416,7 @@ function StepCard({ step, index, count, catalog, fields, coreOn, open, onToggle,
           {step.kind === 'filter'
             ? <Conditions title="Continue only if…" list={step.only_if || []} match={step.match || ''} fields={allFields(fields)} onChange={(c, m) => onChange({ ...step, only_if: c, match: m })} catalog={catalog} />
             : k.fields.map(f => <StepField key={f.key} f={f} value={step.config[f.key] ?? ''} onChange={v => setCfg(f.key, v)} fields={fields} />)}
-          {step.kind !== 'filter' && <>
+          {step.kind !== 'filter' && step.kind !== 'endloop' && <>
             {cond ? <Conditions title="Only do this step if…" list={step.only_if || []} match={step.match || ''} fields={allFields(fields)} onChange={(c, m) => { onChange({ ...step, only_if: c, match: m }); if (c.length === 0) setCond(false) }} catalog={catalog} optional />
               : <div className="row wrap" style={{ gap: 8 }}>
                 <button type="button" className="btn ghost sm" onClick={() => { setCond(true); onChange({ ...step, only_if: [{ field: '', op: 'equals', value: '' }] }) }}><Icon name="filter" size={14} />Only if…</button>
@@ -376,7 +435,7 @@ function StepCard({ step, index, count, catalog, fields, coreOn, open, onToggle,
 }
 
 function allFields(f: Fields): string[] {
-  return [...f.trigger, ...f.steps.flatMap(s => s.out.map(o => `steps.${s.id}.${o}`)), ...f.always]
+  return [...(f.loop || []), ...f.trigger, ...f.steps.flatMap(s => s.out.map(o => `steps.${s.id}.${o}`)), ...f.always]
 }
 
 function StepField({ f, value, onChange, fields }: { f: FieldDef; value: string; onChange: (v: string) => void; fields: Fields }) {
@@ -430,6 +489,21 @@ function Placeholders({ fields, onPick }: { fields: Fields; onPick: (ph: string)
                 {s.out.map(o => <button key={o} type="button" className="ph-chip" onClick={() => pick(`steps.${s.id}.${o}`)}>{o}</button>)}
               </React.Fragment>
             ))}
+            {!!fields.loop?.length && (
+              <>
+                <span className="ph-group">Current loop item</span>
+                {fields.loop.map(f => (
+                  <button
+                    key={f}
+                    type="button"
+                    className="ph-chip"
+                    onClick={() => pick(f)}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </>
+            )}
             <span className="ph-group">Always there</span>
             {fields.always.map(f => <button key={f} type="button" className="ph-chip" onClick={() => pick(f)}>{f}</button>)}
           </div>

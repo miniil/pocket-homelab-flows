@@ -353,14 +353,22 @@ var Steps = []StepKind{
 				NoTemplate: true,
 			},
 			{
+				Key:        "max_response_kib",
+				Label:      "Maximum response size (KiB)",
+				Type:       "number",
+				Default:    "256",
+				Help:       "Maximum response body size, between 1 and 1024 KiB.",
+				NoTemplate: true,
+			},
+			{
 				Key:        "never_error",
 				Label:      "Never error",
 				Type:       "bool",
-				Help:       "Return HTTP and connection errors as output instead of failing the step.",
+				Help:       "Return HTTP, connection and response reading errors as output instead of failing the step.",
 				NoTemplate: true,
 			},
 		},
-		Output: []string{"status", "body", "json", "error"}},
+		Output: []string{"status", "body", "json", "error", "truncated"}},
 	{Kind: "foreach", Name: "For Each", Icon: "repeat",
 		Description: "Repeat the following steps for each item in a JSON array.",
 		Fields: []Field{
@@ -381,7 +389,7 @@ var Steps = []StepKind{
 	{Kind: "javascript", Name: "Run JavaScript", Icon: "code",
 		Description: "Execute custom JavaScript using trigger data and previous step outputs.",
 		Fields: []Field{
-			{Key: "code", Label: "JavaScript code", Type: "textarea", Placeholder: "return { message: 'Hello World' };", Help: "Access trigger, steps and input. Return a JSON object.", Required: true, NoTemplate: true},
+			{Key: "code", Label: "JavaScript code", Type: "textarea", Placeholder: "return { message: 'Hello World' };", Help: "Administrators only. Access trigger, steps, input, memory and input.loop inside a loop. Return a JSON object. Memory persists between runs. Trusted scripts only.", Required: true, NoTemplate: true},
 		},
 	},
 	{Kind: "ai", Name: "Ask AI", Icon: "sparkles",

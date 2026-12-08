@@ -1,0 +1,23 @@
+/* For Each loop layout */
+
+.ed-step-wrapper {
+    min-width: 0;
+}
+
+.ed-loop-inside {
+    margin-left: 24px;
+    padding-left: 12px;
+    border-left: 3px solid #8b5cf6;
+}
+
+.ed-loop-start .ed-step,
+.ed-loop-end .ed-step {
+    border-left: 3px solid #8b5cf6;
+}
+
+@media (max-width: 600px) {
+    .ed-loop-inside {
+        margin-left: 8px;
+        padding-left: 8px;
+    }
+}

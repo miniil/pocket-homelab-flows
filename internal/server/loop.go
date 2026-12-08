@@ -34,6 +34,10 @@ func (l *LoopState) Vars() map[string]any {
 
 // parseLoopItems reads a JSON array.
 func parseLoopItems(raw string) ([]any, error) {
+	if len(raw) > 1<<20 {
+		return nil, fmt.Errorf("loop collection exceeds 1 MiB")
+	}
+
 	var items []any
 
 	if err := json.Unmarshal([]byte(raw), &items); err != nil {

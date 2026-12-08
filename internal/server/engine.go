@@ -144,7 +144,10 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 	f, err := s.store.GetFlow(ctx, r.UserID, r.FlowID)
 	if err != nil {
 		r.Status, r.Error, r.FinishedAt = store.RunCancelled, "the flow was deleted", store.Now()
-		_ = s.store.SaveRunProgress(ctx, r)
+		if err := s.store.SaveRunProgress(ctx, r); err != nil {
+			s.log.Error("save run progress", "run", r.ID, "err", err)
+			return
+		}
 		return
 	}
 	u, _ := s.store.GetUser(ctx, r.UserID)
@@ -331,7 +334,10 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 		if step.Off {
 			done("skipped", "Switched off")
 			r.Step, r.Attempt = i+1, 0
-			_ = s.store.SaveRunProgress(ctx, r)
+			if err := s.store.SaveRunProgress(ctx, r); err != nil {
+				s.log.Error("save run progress", "run", r.ID, "err", err)
+				return
+			}
 			continue
 		}
 		if step.Kind == "filter" {
@@ -343,13 +349,19 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 			}
 			done("ok", "Conditions met")
 			r.Step, r.Attempt = i+1, 0
-			_ = s.store.SaveRunProgress(ctx, r)
+			if err := s.store.SaveRunProgress(ctx, r); err != nil {
+				s.log.Error("save run progress", "run", r.ID, "err", err)
+				return
+			}
 			continue
 		}
 		if !flow.CheckAll(step.OnlyIf, step.Match, v) {
 			done("skipped", "Skipped: "+describeAll(step.OnlyIf, step.Match)+" did not hold")
 			r.Step, r.Attempt = i+1, 0
-			_ = s.store.SaveRunProgress(ctx, r)
+			if err := s.store.SaveRunProgress(ctx, r); err != nil {
+				s.log.Error("save run progress", "run", r.ID, "err", err)
+				return
+			}
 			continue
 		}
 		if step.Kind == "wait" {
@@ -363,7 +375,10 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 			done("waiting", "Waiting "+humanDuration(d))
 			r.Step, r.Attempt = i+1, 0
 			r.Status, r.ResumeAt = store.RunWaiting, time.Now().UTC().Add(d).Format(time.RFC3339Nano)
-			_ = s.store.SaveRunProgress(ctx, r)
+			if err := s.store.SaveRunProgress(ctx, r); err != nil {
+				s.log.Error("save run progress", "run", r.ID, "err", err)
+				return
+			}
 			return
 		}
 		sctx, cancel := context.WithTimeout(ctx, stepTimeout)
@@ -378,13 +393,19 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 				done("retry", fmt.Sprintf("%s — trying again in %s", err.Error(), humanDuration(wait)))
 				r.Attempt++
 				r.Status, r.ResumeAt = store.RunWaiting, time.Now().UTC().Add(wait).Format(time.RFC3339Nano)
-				_ = s.store.SaveRunProgress(ctx, r)
+				if err := s.store.SaveRunProgress(ctx, r); err != nil {
+					s.log.Error("save run progress", "run", r.ID, "err", err)
+					return
+				}
 				return
 			}
 			if step.OnError == "continue" {
 				done("failed", err.Error()+" (carried on)")
 				r.Step, r.Attempt = i+1, 0
-				_ = s.store.SaveRunProgress(ctx, r)
+				if err := s.store.SaveRunProgress(ctx, r); err != nil {
+					s.log.Error("save run progress", "run", r.ID, "err", err)
+					return
+				}
 				continue
 			}
 			done("failed", err.Error())
@@ -395,16 +416,50 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 		if out == nil {
 			out = map[string]any{}
 		}
-		if b, err := json.Marshal(out); err == nil {
-			if len(b) > 256<<10 {
-				b, _ = json.Marshal(map[string]any{"note": "output too large to keep"})
-			}
-			r.Outputs[step.ID] = b
+		b, encodeErr := json.Marshal(out)
+
+		if encodeErr != nil || len(b) > 8<<20 {
+			r.Error = stepName(step) + ": output cannot be saved or exceeds 8 MiB"
+			done("failed", r.Error)
+			s.finish(ctx, r, f, st, store.RunFailed)
+			return
 		}
-		v["steps"].(map[string]any)[step.ID] = out
+
+		// Use the same JSON representation during execution and after resume.
+		var persisted any
+
+		if err := json.Unmarshal(b, &persisted); err != nil {
+			r.Error = stepName(step) + ": invalid step output"
+			done("failed", r.Error)
+			s.finish(ctx, r, f, st, store.RunFailed)
+			return
+		}
+
+		// Bound cumulative persisted output for each run.
+		total := len(b)
+
+		for id, previous := range r.Outputs {
+			if id != step.ID {
+				total += len(previous)
+			}
+		}
+
+		if total > 16<<20 {
+			r.Error = "total workflow output exceeds 16 MiB"
+			done("failed", r.Error)
+			s.finish(ctx, r, f, st, store.RunFailed)
+			return
+		}
+
+		r.Outputs[step.ID] = b
+		v["steps"].(map[string]any)[step.ID] = persisted
+
 		done("ok", msg)
 		r.Step, r.Attempt, r.ResumeAt = i+1, 0, ""
-		_ = s.store.SaveRunProgress(ctx, r)
+		if err := s.store.SaveRunProgress(ctx, r); err != nil {
+			s.log.Error("save run progress", "run", r.ID, "err", err)
+			return
+		}
 	}
 	s.finish(ctx, r, f, st, store.RunOK)
 }
