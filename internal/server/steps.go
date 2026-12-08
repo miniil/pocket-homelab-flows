@@ -32,6 +32,8 @@ func (s *Server) doStep(ctx context.Context, r *store.Run, f *store.Flow, step s
 		return s.stepHTTP(ctx, cfg, step, v, u, st)
 	case "ai":
 		return s.stepAI(ctx, r.UserID, cfg, st)
+	case "javascript":
+		return s.stepJavaScript(ctx, step.Config, v)
 	}
 	k, ok := catalog.StepByKind(step.Kind)
 	if !ok || k.App == "" {

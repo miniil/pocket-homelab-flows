@@ -346,6 +346,12 @@ var Steps = []StepKind{
 			{Key: "body", Label: "Body", Type: "textarea", Placeholder: `{"title": "{{title}}"}`, Help: "Sent as JSON when it looks like JSON, else as text. Leave empty to send the whole trigger as JSON."},
 		},
 		Output: []string{"status", "body", "json"}},
+	{Kind: "javascript", Name: "Run JavaScript", Icon: "code",
+		Description: "Execute custom JavaScript using trigger data and previous step outputs.",
+		Fields: []Field{
+			{Key: "code", Label: "JavaScript code", Type: "textarea", Placeholder: "return { message: 'Hello World' };", Help: "Access trigger, steps and input. Return a JSON object.", Required: true, NoTemplate: true},
+		},
+	},
 	{Kind: "ai", Name: "Ask AI", Icon: "sparkles",
 		Description: "Have Pocket AI (or your own OpenAI key) write, summarise or sort something. Later steps use its answer as {{steps.<step>.text}}.",
 		Fields: []Field{
