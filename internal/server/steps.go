@@ -133,7 +133,28 @@ func (s *Server) stepHTTP(ctx context.Context, cfg map[string]string, step store
 			ctype = "application/json"
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, pu.String(), body)
+
+	timeout := 60
+
+	if rawTimeout := strings.TrimSpace(cfg["timeout"]); rawTimeout != "" {
+		n, err := strconv.Atoi(rawTimeout)
+
+		if err != nil || n < 1 || n > 60 {
+			return nil, "", permanent("timeout must be between 1 and 60 seconds")
+		}
+
+		timeout = n
+	}
+
+	requestCtx, cancel := context.WithTimeout(
+		ctx,
+		time.Duration(timeout)*time.Second,
+	)
+	defer cancel()
+
+	neverError := cfg["never_error"] == "true"
+
+	req, err := http.NewRequestWithContext(requestCtx, method, pu.String(), body)
 	if err != nil {
 		return nil, "", permanent("%v", err)
 	}
@@ -148,11 +169,28 @@ func (s *Server) stepHTTP(ctx context.Context, cfg map[string]string, step store
 		}
 	}
 	res, err := client.Do(req)
+
 	if err != nil {
 		if errors.Is(err, errPrivate) {
 			return nil, "", permanent("%s", errPrivate.Error())
 		}
-		return nil, "", &stepErr{msg: strings.TrimPrefix(err.Error(), method+" "), retry: true}
+
+		if ctx.Err() != nil {
+			return nil, "", ctx.Err()
+		}
+
+		if neverError {
+			return map[string]any{
+				"status": 0,
+				"body":   "",
+				"error":  err.Error(),
+			}, "HTTP request failed (continued)", nil
+		}
+
+		return nil, "", &stepErr{
+			msg:   strings.TrimPrefix(err.Error(), method+" "),
+			retry: true,
+		}
 	}
 	defer res.Body.Close()
 	data, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
@@ -167,8 +205,22 @@ func (s *Server) stepHTTP(ctx context.Context, cfg map[string]string, step store
 		out["json"] = parsed
 	}
 	if res.StatusCode >= 300 {
-		msg := fmt.Sprintf("the address answered %d %s", res.StatusCode, flow.Preview(text, 160))
-		return nil, "", &stepErr{msg: strings.TrimSpace(msg), retry: res.StatusCode >= 500 || res.StatusCode == http.StatusTooManyRequests}
+		if neverError {
+			out["error"] = fmt.Sprintf("HTTP %d", res.StatusCode)
+			return out, fmt.Sprintf(
+				"%s %s → %d (continued)",
+				method, pu.Host, res.StatusCode,
+			), nil
+		}
+
+		msg := fmt.Sprintf("the address answered %d %s",
+			res.StatusCode, flow.Preview(text, 160))
+
+		return nil, "", &stepErr{
+			msg: strings.TrimSpace(msg),
+			retry: res.StatusCode >= 500 ||
+				res.StatusCode == http.StatusTooManyRequests,
+		}
 	}
 	return out, fmt.Sprintf("%s %s → %d", method, pu.Host, res.StatusCode), nil
 }
