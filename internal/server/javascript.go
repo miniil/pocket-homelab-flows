@@ -14,12 +14,22 @@ const (
 	jsTimeout       = 5 * time.Second
 	jsMaxSourceSize = 64 << 10
 	jsMaxOutputSize = 128 << 10
+	jsMaxMemorySize = 64 << 10
 )
 
 func (s *Server) stepJavaScript(
 	ctx context.Context,
 	cfg map[string]string,
 	v flow.Vars,
+) (map[string]any, string, error) {
+	return s.runJavaScript(ctx, cfg, v, nil)
+}
+
+func (s *Server) runJavaScript(
+	ctx context.Context,
+	cfg map[string]string,
+	v flow.Vars,
+	memory *map[string]any,
 ) (map[string]any, string, error) {
 
 	code := strings.TrimSpace(cfg["code"])
@@ -32,11 +42,9 @@ func (s *Server) stepJavaScript(
 		return nil, "", permanent("JavaScript code is too large")
 	}
 
-	// Create an isolated JavaScript runtime.
 	vm := goja.New()
 	vm.SetMaxCallStackSize(512)
 
-	// Limit execution time.
 	ctx, cancel := context.WithTimeout(ctx, jsTimeout)
 	defer cancel()
 
@@ -45,10 +53,24 @@ func (s *Server) stepJavaScript(
 	})
 	defer stop()
 
-	// Expose workflow variables as JSON data.
-	data, err := json.Marshal(v)
+	input := make(map[string]any)
+
+	for k, value := range v {
+		input[k] = value
+	}
+
+	input["memory"] = map[string]any{}
+
+	if memory != nil && *memory != nil {
+		input["memory"] = *memory
+	}
+
+	data, err := json.Marshal(input)
+
 	if err != nil {
-		return nil, "", permanent("cannot encode workflow variables: %v", err)
+		return nil, "", permanent(
+			"cannot encode workflow variables: %v", err,
+		)
 	}
 
 	if err := vm.Set("__input", string(data)); err != nil {
@@ -56,21 +78,24 @@ func (s *Server) stepJavaScript(
 	}
 
 	_, err = vm.RunString(`
-		const input = JSON.parse(__input);
-		const trigger = input.trigger;
-		const steps = input.steps;
-	`)
+        const input = JSON.parse(__input);
+        const trigger = input.trigger;
+        const steps = input.steps;
+        const memory = input.memory;
+    `)
 
 	if err != nil {
 		return nil, "", permanent("%v", err)
 	}
 
-	// Execute the user script and serialize its result.
 	result, err := vm.RunString(
-		`JSON.stringify((function() {
-			"use strict";
-			` + code + `
-		})())`,
+		`JSON.stringify({
+            output: (function() {
+                "use strict";
+                ` + code + `
+            })(),
+            memory: memory
+        })`,
 	)
 
 	if err != nil {
@@ -87,14 +112,45 @@ func (s *Server) stepJavaScript(
 
 	raw := result.String()
 
-	if len(raw) > jsMaxOutputSize {
+	if len(raw) > jsMaxOutputSize+jsMaxMemorySize+128 {
+		return nil, "", permanent("JavaScript result is too large")
+	}
+
+	var resultData struct {
+		Output json.RawMessage `json:"output"`
+		Memory json.RawMessage `json:"memory"`
+	}
+
+	if err := json.Unmarshal([]byte(raw), &resultData); err != nil {
+		return nil, "", permanent("invalid JavaScript result")
+	}
+
+	if len(resultData.Output) > jsMaxOutputSize {
 		return nil, "", permanent("JavaScript output is too large")
+	}
+
+	if len(resultData.Memory) > jsMaxMemorySize {
+		return nil, "", permanent("workflow memory exceeds 64 KiB")
 	}
 
 	var out map[string]any
 
-	if err := json.Unmarshal([]byte(raw), &out); err != nil || out == nil {
+	if err := json.Unmarshal(resultData.Output, &out); err != nil || out == nil {
 		return nil, "", permanent("script must return a JSON object")
+	}
+
+	var updatedMemory map[string]any
+
+	if err := json.Unmarshal(resultData.Memory, &updatedMemory); err != nil || updatedMemory == nil {
+		return nil, "", permanent("memory must be a JSON object")
+	}
+
+	if ctx.Err() != nil {
+		return nil, "", permanent("JavaScript execution timed out")
+	}
+
+	if memory != nil {
+		*memory = updatedMemory
 	}
 
 	return out, "JavaScript executed successfully", nil

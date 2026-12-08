@@ -33,7 +33,21 @@ func (s *Server) doStep(ctx context.Context, r *store.Run, f *store.Flow, step s
 	case "ai":
 		return s.stepAI(ctx, r.UserID, cfg, st)
 	case "javascript":
-		return s.stepJavaScript(ctx, step.Config, v)
+		var out map[string]any
+		var msg string
+
+		err := s.store.WithFlowMemory(
+			ctx, r.UserID, f.ID,
+			func(memory map[string]any) (map[string]any, error) {
+				var err error
+				out, msg, err = s.runJavaScript(
+					ctx, step.Config, v, &memory,
+				)
+				return memory, err
+			},
+		)
+
+		return out, msg, err
 	}
 	k, ok := catalog.StepByKind(step.Kind)
 	if !ok || k.App == "" {

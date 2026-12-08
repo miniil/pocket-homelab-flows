@@ -1,0 +1,2 @@
+ALTER TABLE flows
+ADD COLUMN memory TEXT NOT NULL DEFAULT '{}';
