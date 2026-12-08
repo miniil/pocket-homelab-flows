@@ -62,6 +62,12 @@ func (s *Server) doStep(ctx context.Context, r *store.Run, f *store.Flow, step s
 		return nil, "", err
 	}
 	idem := map[string]string{"Idempotency-Key": fmt.Sprintf("flows-run-%d-%s-%d", r.ID, step.ID, r.Step)}
+	if loop, ok := v["loop"].(map[string]any); ok {
+		idem["Idempotency-Key"] += fmt.Sprintf(
+			"-loop-%v", loop["index"],
+		)
+	}
+
 	return s.stepApp(ctx, sib, step.Kind, cfg, v, r, step, idem)
 }
 

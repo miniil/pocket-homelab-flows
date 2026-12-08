@@ -1,0 +1,2 @@
+ALTER TABLE runs
+ADD COLUMN loop_state TEXT NOT NULL DEFAULT 'null';

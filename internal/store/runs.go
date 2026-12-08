@@ -8,18 +8,19 @@ import (
 	"time"
 )
 
-const runCols = `id, user_id, flow_id, flow_name, trigger_kind, trigger_ref, summary, input, status, step, attempt, outputs, log, error, resume_at, started_at, finished_at, created_at`
+const runCols = `id, user_id, flow_id, flow_name, trigger_kind, trigger_ref, summary, input, status, step, attempt, outputs, log, error, resume_at, started_at, finished_at, created_at, loop_state`
 
 // runListCols leaves out the big columns for lists.
-const runListCols = `id, user_id, flow_id, flow_name, trigger_kind, trigger_ref, summary, '{}', status, step, attempt, '{}', '[]', error, resume_at, started_at, finished_at, created_at`
+const runListCols = `id, user_id, flow_id, flow_name, trigger_kind, trigger_ref, summary, '{}', status, step, attempt, '{}', '[]', error, resume_at, started_at, finished_at, created_at, 'null'`
 
 func scanRun(row interface{ Scan(...any) error }) (*Run, error) {
 	var r Run
-	var input, outputs, log string
+	var input, outputs, log, loopState string
 	if err := row.Scan(&r.ID, &r.UserID, &r.FlowID, &r.FlowName, &r.TriggerKind, &r.TriggerRef, &r.Summary, &input, &r.Status, &r.Step, &r.Attempt,
-		&outputs, &log, &r.Error, &r.ResumeAt, &r.StartedAt, &r.FinishedAt, &r.CreatedAt); err != nil {
+		&outputs, &log, &r.Error, &r.ResumeAt, &r.StartedAt, &r.FinishedAt, &r.CreatedAt, &loopState); err != nil {
 		return nil, notFound(err)
 	}
+	r.LoopState = json.RawMessage(loopState)
 	_ = json.Unmarshal([]byte(input), &r.Input)
 	_ = json.Unmarshal([]byte(outputs), &r.Outputs)
 	_ = json.Unmarshal([]byte(log), &r.Log)
@@ -115,8 +116,8 @@ func (s *Store) RequeueRunning(ctx context.Context) (int64, error) {
 
 // SaveRunProgress stores a run's state after a step.
 func (s *Store) SaveRunProgress(ctx context.Context, r *Run) error {
-	_, err := s.DB.ExecContext(ctx, `UPDATE runs SET status = ?, step = ?, attempt = ?, outputs = ?, log = ?, error = ?, resume_at = ?, finished_at = ? WHERE id = ? AND user_id = ?`,
-		r.Status, r.Step, r.Attempt, jsonText(r.Outputs), jsonText(r.Log), r.Error, r.ResumeAt, r.FinishedAt, r.ID, r.UserID)
+	_, err := s.DB.ExecContext(ctx, `UPDATE runs SET status = ?, step = ?, attempt = ?, outputs = ?, log = ?, error = ?, resume_at = ?, finished_at = ?, loop_state = ? WHERE id = ? AND user_id = ?`,
+		r.Status, r.Step, r.Attempt, jsonText(r.Outputs), jsonText(r.Log), r.Error, r.ResumeAt, r.FinishedAt, jsonText(r.LoopState), r.ID, r.UserID)
 	return err
 }
 

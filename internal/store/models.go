@@ -114,6 +114,8 @@ type LogEntry struct {
 
 // Run is one run of a flow.
 type Run struct {
+	LoopState json.RawMessage `json:"-"`
+
 	ID          int64                      `json:"id"`
 	UserID      int64                      `json:"-"`
 	FlowID      int64                      `json:"flow_id"`

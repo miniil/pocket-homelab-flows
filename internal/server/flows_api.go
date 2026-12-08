@@ -197,6 +197,11 @@ func (s *Server) checkFlow(f *store.Flow) string {
 			st.OnError = ""
 		}
 	}
+
+	if err := validateLoops(f.Steps); err != nil {
+		return err.Error()
+	}
+
 	return ""
 }
 

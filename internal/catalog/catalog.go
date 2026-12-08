@@ -361,6 +361,23 @@ var Steps = []StepKind{
 			},
 		},
 		Output: []string{"status", "body", "json", "error"}},
+	{Kind: "foreach", Name: "For Each", Icon: "repeat",
+		Description: "Repeat the following steps for each item in a JSON array.",
+		Fields: []Field{
+			{
+				Key:         "items",
+				Label:       "Items",
+				Type:        "textarea",
+				Placeholder: "{{steps.s1.sites | json}}",
+				Help:        "A JSON array or a placeholder returning a JSON array. Maximum 100 items.",
+				Required:    true,
+			},
+		},
+	},
+	{Kind: "endloop", Name: "End Loop", Icon: "repeat",
+		Description: "End the current loop and continue with the next item.",
+		Fields:      []Field{},
+	},
 	{Kind: "javascript", Name: "Run JavaScript", Icon: "code",
 		Description: "Execute custom JavaScript using trigger data and previous step outputs.",
 		Fields: []Field{

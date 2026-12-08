@@ -150,6 +150,57 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 	u, _ := s.store.GetUser(ctx, r.UserID)
 	st, _ := s.store.GetSettings(ctx, r.UserID)
 	v := s.vars(r, f, u)
+
+	var activeLoop *LoopState
+
+	if err := json.Unmarshal(
+		r.LoopState, &activeLoop,
+	); len(r.LoopState) > 0 && err != nil {
+		r.Error = "Invalid saved loop state"
+		s.finish(ctx, r, f, st, store.RunFailed)
+		return
+	}
+
+	if activeLoop != nil {
+		if activeLoop.Start < 0 ||
+			activeLoop.End >= len(f.Steps) ||
+			activeLoop.Start >= activeLoop.End ||
+			r.Step <= activeLoop.Start ||
+			r.Step > activeLoop.End ||
+			f.Steps[activeLoop.Start].Kind != "foreach" ||
+			f.Steps[activeLoop.End].Kind != "endloop" ||
+			activeLoop.Vars() == nil {
+			r.Error = "Invalid loop position"
+			s.finish(ctx, r, f, st, store.RunFailed)
+			return
+		}
+
+		v["loop"] = activeLoop.Vars()
+	}
+
+	clearLoopOutputs := func(start, end int) {
+		for j := start + 1; j < end; j++ {
+			id := f.Steps[j].ID
+			delete(r.Outputs, id)
+			delete(v["steps"].(map[string]any), id)
+		}
+	}
+
+	saveLoopProgress := func() bool {
+		raw, err := json.Marshal(activeLoop)
+
+		if err == nil {
+			r.LoopState = raw
+			err = s.store.SaveRunProgress(ctx, r)
+		}
+
+		if err != nil {
+			s.log.Error("save loop progress", "err", err)
+			return false
+		}
+
+		return true
+	}
 	for i := r.Step; i < len(f.Steps); i++ {
 		if ctx.Err() != nil {
 			return // shutting down: RequeueRunning picks it up on start
@@ -161,6 +212,122 @@ func (s *Server) execute(ctx context.Context, r *store.Run) {
 			entry.Status, entry.Message, entry.MS = status, msg, time.Since(started).Milliseconds()
 			r.Log = append(r.Log, entry)
 		}
+		// Loop boundaries are structural steps.
+		if step.Kind == "foreach" {
+			end, err := findLoopEnd(f.Steps, i)
+
+			if err != nil || activeLoop != nil {
+				r.Error = "Invalid loop structure"
+				done("failed", r.Error)
+				s.finish(ctx, r, f, st, store.RunFailed)
+				return
+			}
+
+			if step.Off ||
+				!flow.CheckAll(step.OnlyIf, step.Match, v) {
+				done("skipped", "Loop skipped")
+				r.Step, r.Attempt = end+1, 0
+
+				if !saveLoopProgress() {
+					return
+				}
+
+				i = end
+				continue
+			}
+
+			items, err := parseLoopItems(
+				flow.Render(step.Config["items"], v),
+			)
+
+			if err != nil {
+				r.Error = err.Error()
+				done("failed", r.Error)
+				s.finish(ctx, r, f, st, store.RunFailed)
+				return
+			}
+
+			clearLoopOutputs(i, end)
+
+			if len(items) == 0 {
+				done("skipped", "Empty collection")
+				r.Step, r.Attempt = end+1, 0
+
+				if !saveLoopProgress() {
+					return
+				}
+
+				i = end
+				continue
+			}
+
+			activeLoop = &LoopState{
+				Start: i,
+				End:   end,
+				Index: 0,
+				Items: items,
+			}
+
+			v["loop"] = activeLoop.Vars()
+
+			done("ok", fmt.Sprintf(
+				"Loop started: %d items", len(items),
+			))
+
+			r.Step, r.Attempt = i+1, 0
+
+			if !saveLoopProgress() {
+				return
+			}
+
+			continue
+		}
+
+		if step.Kind == "endloop" {
+			if activeLoop == nil || activeLoop.End != i {
+				r.Error = "End Loop without active loop"
+				done("failed", r.Error)
+				s.finish(ctx, r, f, st, store.RunFailed)
+				return
+			}
+
+			done("ok", fmt.Sprintf(
+				"Item %d/%d completed",
+				activeLoop.Index+1,
+				len(activeLoop.Items),
+			))
+
+			activeLoop.Index++
+
+			if activeLoop.Index < len(activeLoop.Items) {
+				clearLoopOutputs(
+					activeLoop.Start, activeLoop.End,
+				)
+
+				v["loop"] = activeLoop.Vars()
+
+				r.Step = activeLoop.Start + 1
+				r.Attempt = 0
+
+				if !saveLoopProgress() {
+					return
+				}
+
+				i = activeLoop.Start
+			} else {
+				activeLoop = nil
+				delete(v, "loop")
+
+				r.Step, r.Attempt = i+1, 0
+
+				if !saveLoopProgress() {
+					return
+				}
+			}
+
+			continue
+		}
+
 		if step.Off {
 			done("skipped", "Switched off")
 			r.Step, r.Attempt = i+1, 0
