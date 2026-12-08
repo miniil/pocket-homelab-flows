@@ -2,6 +2,9 @@ name: Build miniil Docker image
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/foreach-step
 
 permissions:
   contents: read
